@@ -1,0 +1,10 @@
+# ninja log v6
+37	6858	7887956508536539	engine_monitor_autogen/timestamp	2e0fc1d8bbda1ee5
+37	6858	7887956508536539	engine_monitor_autogen/mocs_compilation.cpp	2e0fc1d8bbda1ee5
+37	6858	7887956508536539	C:/Users/yzx17/Desktop/engine_monitor/out/build/release/engine_monitor_autogen/timestamp	2e0fc1d8bbda1ee5
+37	6858	7887956508536539	C:/Users/yzx17/Desktop/engine_monitor/out/build/release/engine_monitor_autogen/mocs_compilation.cpp	2e0fc1d8bbda1ee5
+6899	8591	7887956510102785	CMakeFiles/engine_monitor.dir/gaugewidget.cpp.obj	6cc3f28d80784873
+6876	8921	7887956509871550	CMakeFiles/engine_monitor.dir/main.cpp.obj	3fd22d4b823938a4
+6867	8984	7887956509776442	CMakeFiles/engine_monitor.dir/engine_monitor_autogen/mocs_compilation.cpp.obj	fdb30178327b6bb9
+6887	9493	7887956509977632	CMakeFiles/engine_monitor.dir/mainwindow.cpp.obj	b8695b3d802cca6b
+9494	9731	7887956536048744	engine_monitor.exe	1f21280ccc4e0d9f

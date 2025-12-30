@@ -1,0 +1,388 @@
+\documentclass{zjureport}
+
+\usepackage{hyperref}
+\hypersetup{
+    colorlinks=true,
+}
+\usepackage{subcaption}
+
+\major{人工智能(精英班)}
+\name{余政希}
+\title{实验报告}
+\stuid{2452633}
+\college{国豪书院}
+\date{\zhtoday}
+\lab{四平路1239号}
+\course{高级语言程序设计（进阶）}
+\instructor{龚晓亮}
+\grades{}
+\expname{虚拟发动机性能监控模块开发}
+\exptype{大作业}
+\partner{无}
+
+\begin{document}
+
+\makecover % 如果不想要封面，可以注释掉这一行
+\makeheader
+
+\section{项目基本情况介绍}
+本项目实现了一个 EICAS 风格的虚拟发动机性能监控界面，用于展示双发发动机转速
+与排气温度，并同步显示燃油余量与燃油流速等关键参数。系统以 5 ms 周期运行，
+通过仿真模型生成传感器数据，界面实时刷新，同时自动记录 CSV 表格数据与告警日志。
+界面提供启动、停车与推力调节控制，并支持 14 类异常测试场景。
+
+\section{设计内容与需求拆解}
+设计内容主要包括仿真、告警、可视化以及数据保存，
+\begin{enumerate}
+    \item 仿真数据：双发 N1 转速、EGT 温度、燃油余量与燃油流速；
+    \item 交互控制：启动、停车、推力增减、注入异常场景；
+    \item 告警规则：传感器失效、燃油异常、超转、超温等分级告警；
+    \item 数据保存：每次运行记录完整 CSV 与告警日志。
+\end{enumerate}
+注意：系统以 5 ms 周期更新界面、告警显示与记录满足持续 5 s 与去重规则，
+且界面能够清晰区分正常/警戒/警告/无效状态。
+
+\section{设计框架与整体思路}
+\subsection{顶层架构}
+如图~\ref{fig:top-arch} 所示，整体架构分为数据生成曾、数据处理层、表现层。
+
+\begin{figure}[htbp]
+    \centering
+    \begin{tikzpicture}[
+        node distance=8mm,
+        box/.style={draw, rounded corners, align=center, minimum width=60mm, minimum height=10mm},
+        arrow/.style={->, thick}
+    ]
+        \node[box] (gen) {数据生成层\\发动机模型 / 燃油模型\\传感器模型 / 故障注入};
+        \node[box, below=of gen] (proc) {数据处理层\\告警评估 / 日志记录};
+        \node[box, below=of proc] (ui) {表现层\\表盘绘制 / 数字显示\\状态灯 / 告警文本};
+        \draw[arrow] (gen) -- (proc);
+        \draw[arrow] (proc) -- (ui);
+    \end{tikzpicture}
+    \caption{顶层架构分层图}
+	\label{fig:top-arch}
+\end{figure}
+核心逻辑由 EngineModel、FuelModel 与 AlarmSystem 等类协同完成。
+每个仿真周期按顺序执行：更新阶段状态与指令、生成传感器读数并注入噪声、
+叠加故障场景、评估告警并写入日志，最后刷新 UI。
+
+\subsection{设计目标}
+在保证逻辑正确的前提下，我们强调以下目标：
+\begin{enumerate}
+    \item 仿真数据与规则一致：启动/稳态/停车严格遵循给定公式和范围，确保仿真数学正确；
+    \item 可视化：表盘与数字能醒目区分正常、警戒、警告、无效状态；
+    \item 易于扩展：异常测试通过枚举与注入函数集中管理，便于新增场景；
+    \item 数据记录：每次运行记录完整数据与告警历史至表格与日志，方便验证。
+\end{enumerate}
+
+\subsection{模块关系}
+核心类关系如下：EngineSystemSim 作为调度器，统一调度 EngineModel、FuelModel、
+AlarmSystem 与 DataLogger；MainWindow 通过 QTimer 调用 sim.step() 驱动仿真，
+并将传感器读数与告警状态映射到 GaugeWidget 与文本控件。
+
+\subsection{仿真周期时序}
+每个 5 ms 仿真周期按如下顺序执行：
+\begin{enumerate}
+    \item 根据启动阶段状态计算燃油指令流速；
+    \item 更新燃油模型与发动机模型，生成真实状态；
+    \item 基于 valid 标志生成传感器读数并注入噪声；
+    \item 按异常场景覆盖传感器有效性或真实状态；
+    \item 评估告警规则并刷新告警显示时间；
+    \item 记录 CSV 数据与告警日志；
+    \item 若出现红色告警则自动停车；
+    \item UI 刷新表盘、数字与状态灯。
+\end{enumerate}
+
+\section{主要功能实现}
+\subsection{数据生成与阶段控制}
+发动机阶段分为启动阶段、稳定阶段与停车阶段。启动阶段先线性增长 2s，
+转速按 \(10^4\,\mathrm{r/s}\) 增长，燃油流速按 \(5\) 单位/秒增长；
+随后转为对数增长，采用
+\(N=23000\lg(t-1)+20000\)、\(V=42\lg(t-1)+10\)、
+\(T=900\lg(t-1)+T_0\)，直到转速达到额定转速的 95\% 进入稳态。
+稳态阶段在目标值附近加入随机扰动（约 3\%）；停车阶段燃油流速
+立即归零，转速与温度按指数衰减并在 10 s 内趋近停止。
+
+燃油模型保证余量与流速相关：流速等于单位时间燃油消耗量并加入噪声，
+燃油余量限定在 0--20000 范围内，确保与传感器读数一致。
+
+\subsection{界面表盘与状态显示}
+N1 与 EGT 使用自定义表盘控件绘制扇形弧线（0--210 度），并显示数值。
+传感器无效时显示 ``--''，数字与扇形颜色随告警等级变化。
+状态灯按规则点亮：启动阶段点亮 START，处于稳态且两侧 N1 均大于等于
+95\% 时点亮 RUN。
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.85\linewidth]{figures/DEMO_RUN.png}
+    \caption{稳态运行界面}
+\end{figure}
+
+\subsection{推力增减与优先级}
+推力增减按钮使燃油流速每次增加/减少 1，同时对 N/T 施加随机
+3\%--5\% 的缩放因子以体现推力变化。STOP 按钮优先级最高，
+触发后进入停车阶段并屏蔽推力增减操作。
+
+\subsection{异常检测与告警}
+实现 14 类异常场景，包括传感器失效、燃油异常、超转与超温等。
+单传感器失效仅产生信息告警，单发双传感器失效触发琥珀色告警，
+双发传感器失效触发红色告警并自动停车。超转与超温按阈值分级，
+红色告警触发自动停车。告警文本持续显示 5s，日志在 5s 内同类
+告警只记录一次。
+
+\begin{figure}[htbp]
+    \centering
+    \begin{subfigure}[b]{0.48\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{figures/R_N1_OVERSPEED_1.png}
+        \caption{右发超转 1 告警}
+    \end{subfigure}\hfill
+    \begin{subfigure}[b]{0.48\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{figures/R_N1_OVERSPEED_2.png}
+        \caption{右发超转 2 告警（触发停车）}
+    \end{subfigure}
+
+    \vspace{4mm}
+
+    \begin{subfigure}[b]{0.48\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{figures/R_N1_OVERSPEED_1_FUEL_FLOW_HIGH.png}
+        \caption{右发超转 1 与燃油流速过高}
+    \end{subfigure}\hfill
+    \begin{subfigure}[b]{0.48\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{figures/L_N1_OVERSPEED_1_LOW_FUEL_L_EGT_OVER_START_1.png}
+        \caption{左发超转 1、低油量与启动超温}
+    \end{subfigure}
+
+    \caption{超转及相关异常示例}
+\end{figure}
+
+\subsection{数据记录}
+每次运行自动创建 CSV 与告警日志文件。CSV 记录时间戳与全部
+生成数据（含传感器读数），日志记录告警时间与英文说明，便于
+后续核验与评阅。文件以时间戳命名，避免覆盖历史记录。
+
+\subsection{测试与验证}
+在异常注入场景下，系统能够正确显示无效值、警戒与警告颜色，
+并按 5s 规则写入告警日志。下图为不同异常测试的示例。
+
+\begin{figure}[htbp]
+    \centering
+    \begin{subfigure}[b]{0.48\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{figures/ERROR12.png}
+        \caption{异常场景示例 12}
+    \end{subfigure}\hfill
+    \begin{subfigure}[b]{0.48\linewidth}
+        \centering
+        \includegraphics[width=\linewidth]{figures/ERROR15.png}
+        \caption{异常场景示例 15}
+    \end{subfigure}
+
+    \caption{异常场景示例}
+\end{figure}
+
+\section{设计细节}
+\subsection{EngineModel：阶段状态机与噪声模型}
+发动机模型采用状态机控制启动/稳态/停车。启动分为线性与对数两段，
+稳态阶段在目标值附近加入高斯噪声，停车阶段按指数衰减趋近停止。
+传感器读数由真实值叠加噪声得到，若传感器无效则置为 NAN 并在 UI 中显示 ``--''。
+
+\subsection{FuelModel：指令流速与余量一致性}
+燃油模型以指令流速 \(V_{cmd}\) 驱动余量递减，传感器读数与真实值保持
+一致并加入噪声。通过上下限限制 \(V_{cmd}\in[0,50]\)，保证在推力变化
+时仍满足题设范围。
+
+\subsection{AlarmSystem：分级规则与告警持久}
+告警系统将 INFO/CAUTION/WARNING 映射到白/琥珀/红三色，并使用
+activeUntil 维护 5 s 告警显示窗口。日志记录对同类告警做 5 s 去重，
+避免高频刷新导致日志泛滥。
+
+\subsection{EngineSystemSim：调度与故障注入}
+调度器负责统一时间轴与执行顺序，保证“更新模型 $\rightarrow$ 注入故障
+ $\rightarrow$ 评估告警 $\rightarrow$ 记录日志”这一稳定链路。故障注入
+通过 FaultScenario 枚举集中管理，切换场景时先恢复传感器有效性，避免
+状态残留带来的误判。
+
+\subsection{UI 层：GaugeWidget 与 MainWindow}
+GaugeWidget 使用 QPainter 绘制 210 度圆弧表盘，颜色由告警等级驱动，
+无效传感器时只显示灰色背景弧与 ``--''。MainWindow 以 5 ms 定时器
+驱动仿真，并通过聚合有效传感器平均值显示 N1/EGT 数值。
+
+\subsection{DataLogger：运行数据可追溯}
+DataLogger 在构造时创建带时间戳的 CSV 与告警日志文件，按固定字段写入
+传感器读数与告警文本，保证每次实验可回放与复核。
+
+\section{关键代码片段与说明}
+以下片段节选自核心实现，用于说明关键工程逻辑。
+
+\subsection{阶段状态机与传感器生成（EngineModel::step）}
+\begin{verbatim}
+switch (trueState.phase) {
+case EnginePhase::STARTING_LINEAR: {
+    double dN = 10000.0 * dt; // 1e4 r/s
+    trueState.N += dN;
+    trueState.T += 10.0 * dt;
+    if (trueState.phaseTime >= 2.0) {
+        trueState.phase = EnginePhase::STARTING_LOG;
+        trueState.phaseTime = 0.0;
+    }
+    break;
+}
+case EnginePhase::STARTING_LOG: {
+    double t = trueState.phaseTime + 1.001;
+    double N_target = 23000.0 * std::log10(t) + 20000.0;
+    double T_target = 900.0   * std::log10(t) + INIT_TEMP;
+    trueState.N += (N_target - trueState.N) * 0.3;
+    trueState.T += (T_target - trueState.T) * 0.3;
+    if (N_percent() >= 95.0) { ... }
+    break;
+}
+}
+\end{verbatim}
+该片段体现启动阶段分段建模与平滑过渡，同时保持与题设公式一致。
+
+\subsection{告警持久与日志去重（AlarmSystem/DataLogger）}
+\begin{verbatim}
+void addOrRefresh(const Alarm& a, double t) {
+    activeUntil[a.type] = t + 5.0; // 显示持续 5s
+    for (auto &x : activeAlarms) {
+        if (x.type == a.type) { x.level = a.level; return; }
+    }
+    activeAlarms.push_back(a);
+}
+
+void logAlarm(double t, const Alarm& a) {
+    double last = lastAlarmLogTime[a.type];
+    if (t - last < 5.0) return; // 5s 内同类告警只记录一次
+    lastAlarmLogTime[a.type] = t;
+    alarmLog << "[" << t << "] " << a.message << "\n";
+}
+\end{verbatim}
+通过时间窗与去重策略，保证告警既可持续显示又不会过度刷屏。
+
+\subsection{仿真调度与自动停车（EngineSystemSim::step）}
+\begin{verbatim}
+fuel.step(dt);
+left.step(dt, fuel.trueState);
+right.step(dt, fuel.trueState);
+applyFaultScenario();
+alarms.evaluate(simTime, left, right, fuel, startingL, startingR,
+                stableL, stableR, logger);
+logger.logData(simTime, left.trueState, left.sensors,
+               right.trueState, right.sensors,
+               fuel.trueState, fuel.sensors);
+if (needShutdown) { left.stop(); right.stop(); fuel.setBaseFlow(0.0); }
+\end{verbatim}
+调度顺序统一且清晰，保证故障注入与告警评估结果在同一周期内一致。
+
+\section{C++ 工程实践}
+\begin{itemize}
+    \item \textbf{分层架构（UI与仿真逻辑解耦）}：
+\begin{lstlisting}[language=C++]
+class EngineSystemSim {
+public:
+    EngineModel left, right;
+    FuelModel fuel;
+    AlarmSystem alarms;
+    DataLogger logger;
+    void step(double dt);
+};
+
+void MainWindow::onSimTick() {
+    sim.step(DT_SIM);
+    updateDisplays();
+}
+\end{lstlisting}
+该设计将仿真逻辑集中于 EngineSystemSim，UI 仅负责驱动与显示，
+从而降低耦合度并便于后续替换 UI 或进行单元测试。
+
+    \item \textbf{强类型(enum class)强化边界}：
+\begin{lstlisting}[language=C++]
+enum class EnginePhase { OFF, STARTING_LINEAR, STARTING_LOG, STABLE, SHUTDOWN };
+enum class AlarmLevel { NONE, INFO, CAUTION, WARNING };
+enum class AlarmType  { N_SENSOR_SINGLE_FAIL, N_SENSOR_SIDE_FAIL,
+                        T_SENSOR_SINGLE_FAIL, T_SENSOR_SIDE_FAIL,
+                        LOW_FUEL, FUEL_QTY_FAIL, FUEL_FLOW_HIGH };
+\end{lstlisting}
+使用 enum class 强化边界，避免误用，提高工程安全性。
+
+    \item \textbf{Qt 信号槽实现事件驱动与高频刷新}：
+\begin{lstlisting}[language=C++]
+connect(timer, &QTimer::timeout, this, &MainWindow::onSimTick);
+timer->start(5); // 5 ms
+\end{lstlisting}
+Qt 信号槽驱动仿真更新，保持固定 5 ms 采样周期，确保界面低延迟刷新。
+
+    \item \textbf{告警持久化策略}：
+\begin{lstlisting}[language=C++]
+void addOrRefresh(const Alarm& a, double t) {
+    activeUntil[a.type] = t + 5.0; // 5 s 保持
+    // ...
+}
+
+void logAlarm(double t, const Alarm& a) {
+    if (t - lastAlarmLogTime[a.type] < 5.0) return;
+    lastAlarmLogTime[a.type] = t;
+}
+\end{lstlisting}
+通过显示持续时间与日志去重双机制，既保证告警可读性，又避免刷屏。
+
+    \item \textbf{故障注入可扩展性}：
+\begin{lstlisting}[language=C++]
+enum class FaultScenario { None, SingleN1SensorLeft, BothEngineNFail,
+                           LowFuel, FuelFlowHigh, Overspeed2Left };
+
+void applyFaultScenario() {
+    resetSensors();
+    switch (currentFault) {
+    case FaultScenario::SingleN1SensorLeft:
+        left.sensors.N1_valid = false;
+        left.sensors.N1 = NAN;
+        break;
+    // ...
+    default: break;
+    }
+}
+\end{lstlisting}
+故障枚举集中管理并通过统一入口注入，新增场景只需扩展枚举与分支即可，便于扩展。
+\end{itemize}
+
+\section{开发过程中遇到的问题与解决方案}
+\begin{enumerate}
+    \item 告警显示闪烁：初版告警评估中每周期刷新导致文本无法持续 5 s。
+    通过记录 activeUntil 并在时间窗口内保留告警实现稳定显示。
+	\item 界面刷新有延迟：改用Qt信号槽实现事件驱动与高频刷新，
+    保持固定 5 ms 采样周期，确保界面低延迟刷新。
+\end{enumerate}
+
+\section{智慧编程工具在本次开发中的作用}
+智慧编程工具主要用于以下方面：
+\begin{itemize}
+    \item 需求对照与规则核对，确保已有实现与题目条款严格一致；
+    \item 代码结构梳理建议，例如告警持久在线与显示逻辑分离；
+    \item 报告撰写与表述优化，帮助形成清晰的设计说明。
+\end{itemize}
+大模型帮助我实现了快速的方案探索与文字整理。
+
+\section{心得体会}
+本项目对系统化建模与界面交互提出综合要求。通过分层设计，
+可以在不影响 UI 的前提下调整模型参数与异常规则，
+这也极大锻炼了我的工程实践能力。
+同时分模块设计，也便于后续可以进一步扩展为双油箱模型
+或加入更多传感器，提高完整性与可扩展性。
+
+\section{源代码组织结构}
+\begin{itemize}
+    \item main.cpp：程序入口。
+    \item mainwindow.h/cpp：界面逻辑与刷新、按钮事件处理。
+    \item mainwindow.ui：Qt Designer 界面布局。
+    \item gaugewidget.h/cpp：自定义表盘绘制控件。
+    \item enginesim.h：发动机、燃油、传感器、告警与故障注入模型。
+    \item report/：报告与模板文件。
+    \item CMakeLists.txt：项目构建配置。
+\end{itemize}
+
+\end{document}
